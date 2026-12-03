@@ -2,6 +2,8 @@
 
 How to use the TestCollab CLI as building blocks for **agent-driven QA** — where humans curate test plans in TestCollab and an AI coding agent (Claude Code, Cursor, Codex, etc.) executes them against a running application using browser automation.
 
+> **If your agent supports MCP, use the MCP route.** With the [TestCollab MCP server](https://testcollab.com/integrations/mcp-server) and the [`testcollab-qa` skill](https://github.com/TCSoftInc/testcollab-agent-skills), the agent creates a test plan, reads it, and reports each result with evidence on its steps. This guide is for the CLI route: a script or a pipeline that has a shell and no MCP connection. On the CLI route, a file attaches to the test case, not to a step.
+
 ## Why this exists
 
 Hand-written E2E suites are expensive to maintain. Manual QA is slow. Agents can now drive a real browser reliably — but they need a **structured plan** of what to test and a **structured way to report** what happened.
@@ -186,3 +188,4 @@ This makes the agentic loop fully Git-driven: edits to `.feature` files flow to 
 - [`tc reportCase` reference](../README.md#tc-reportcase)
 - [`tc report` reference](../README.md#tc-report)
 - [Framework setup for `tc report`](frameworks.md)
+- [The `testcollab-qa` skill](https://github.com/TCSoftInc/testcollab-agent-skills): the MCP route for Claude Code, Codex and Hermes Agent
