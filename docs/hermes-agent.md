@@ -1,181 +1,99 @@
 # Agentic QA Testing
 
-Use AI agents to execute TestCollab test plans against a running web app via browser automation. This guide covers [Hermes Agent](https://github.com/NousResearch/hermes-agent), [Claude Code](https://docs.anthropic.com/en/docs/claude-code), and [Codex](https://openai.com/index/codex/).
+Use an AI agent to run TestCollab test plans against a running web app. This page covers [Hermes Agent](https://github.com/NousResearch/hermes-agent), [Claude Code](https://docs.anthropic.com/en/docs/claude-code), and [Codex](https://openai.com/index/codex/).
+
+> **The `testcollab-qa` skill moved.** It is now in [TCSoftInc/testcollab-agent-skills](https://github.com/TCSoftInc/testcollab-agent-skills), and it uses the TestCollab MCP server in place of the CLI. The skill folders in this repository stay only so that old install links work.
 
 ## How it works
 
 ```
-Human curates test plan (TestCollab UI)
+A person chooses the test cases (TestCollab app)
          │
          ▼
-tc getTestPlan → JSON with steps + expected results
+The agent reads the test plan through the MCP server
          │
          ▼
-Hermes Agent → drives browser, verifies each step
+The agent does each step in a browser
          │
          ▼
-tc report → results uploaded to TestCollab
+The agent reports each result, with evidence on its steps
 ```
 
-Humans decide **what** to test. Hermes handles **executing** it.
+People decide **what** to test. The agent **executes** it.
 
 ## Setup
 
-### 1. Install Hermes Agent
+### 1. Connect the TestCollab MCP server
+
+The skill needs version 1.6.0 or later. The setup page has the steps for each agent and for the API token: https://testcollab.com/integrations/mcp-server
+
+### 2. Install the skill
+
+Hermes Agent:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash
-hermes setup  # configure LLM provider
+curl -fsSL https://raw.githubusercontent.com/TCSoftInc/testcollab-agent-skills/main/install.sh | bash -s -- hermes
 ```
 
-### 2. Install TestCollab CLI
+Claude Code:
 
 ```bash
-npm install -g @testcollab/cli
+curl -fsSL https://raw.githubusercontent.com/TCSoftInc/testcollab-agent-skills/main/install.sh | bash -s -- claude-code
 ```
 
-### 3. Set your TestCollab API token
-
-Get a token from TestCollab → Account Settings → API Tokens:
+Codex:
 
 ```bash
-export TESTCOLLAB_TOKEN=your-token-here
-
-# Or add to Hermes env for persistent access:
-echo "TESTCOLLAB_TOKEN=your-token-here" >> ~/.hermes/.env
+curl -fsSL https://raw.githubusercontent.com/TCSoftInc/testcollab-agent-skills/main/install.sh | bash -s -- codex
 ```
 
-### 4. Install the TestCollab QA skill
+The installer copies one file, `SKILL.md`, into the skills folder of the agent: `~/.hermes/skills/software-development/testcollab-qa/`, `~/.claude/skills/testcollab-qa/` or `~/.codex/skills/testcollab-qa/`. Restart Codex after the install.
 
-From this repo:
+### 3. Give the agent a browser tool
 
-```bash
-bash hermes-skill/testcollab-qa/scripts/install.sh
-```
-
-This copies the skill to `~/.hermes/skills/software-development/testcollab-qa/`.
+TestCollab does not run a browser. Hermes Agent has its own browser tools. For Claude Code and Codex, use a browser tool that your agent supports, for example the Playwright MCP server.
 
 ## Usage
 
-### Interactive (chat with Hermes)
+Start the agent in the folder of your app, not in `testcollab-cli`, and ask in plain words:
 
-Start Hermes and ask it to run a test plan:
+> Run the test plan "Nightly regression" against http://localhost:3000.
+> Log in as user@example.com with the password password123.
 
-```bash
-hermes
-```
+The agent then:
 
-Then in the chat:
+1. Finds the test plan and reads its test cases through the MCP server.
+2. Does each step in the browser and compares what it sees with the expected result.
+3. Reports each test case when it is finished, with a file on each step as evidence.
 
-> Run the TestCollab test plan. Project ID is 16, test plan ID is 555.
-> The app is running at http://localhost:3000.
-> Login with user@example.com / password123.
+For a new feature or a change, ask the agent to test it in rounds: first the test cases of the feature, then the test cases of other features that the change can affect, then the full set if you want it. The procedure for both requests is in the guide for agents: https://testcollab.com/agents.md
 
-Hermes will:
-1. Fetch the test plan via `tc getTestPlan`
-2. Open a browser and navigate to the app
-3. Execute each test case step-by-step
-4. Generate a JUnit XML result file
-5. Upload results via `tc report`
+### Non-interactive runs
 
-### Non-interactive (one-shot)
-
-For CI or automation, pass the prompt inline. Hermes auto-loads the installed `testcollab-qa` skill from its description:
+Pass the same request on the command line:
 
 ```bash
-hermes -z "Execute the TestCollab test plan for project 16, plan 555 \
-  against http://localhost:3000. Login: user@example.com / pass123." \
-  --accept-hooks
+hermes -z "Run the test plan \"Nightly regression\" against http://localhost:3000. Login: user@example.com / pass123." --accept-hooks
 ```
 
-`hermes chat -q "..."` works the same way if you prefer the subcommand form.
+```bash
+claude -p "Run the test plan \"Nightly regression\" against http://staging.example.com. Login: ..."
+```
 
-## What Hermes does during execution
-
-For each test case in the plan:
-
-| Test step | Hermes action |
-|-----------|---------------|
-| "Navigate to /settings" | `browser_navigate` to the URL |
-| "Click the Save button" | `browser_snapshot` → find element → `browser_click` |
-| "Enter 'test@example.com'" | `browser_snapshot` → find input → `browser_type` |
-| "Verify success message" | `browser_snapshot` → check accessibility tree for text |
-
-Hermes uses accessibility trees (text-based page structure with reference IDs) rather than CSS selectors, making it resilient to UI changes.
-
-## Result mapping
-
-Results are mapped back to TestCollab test cases using the `[TC-ID]` convention in JUnit output:
-
-```xml
-<testcase classname="Login" name="[TC-42] User can log in with valid credentials"/>
-<testcase classname="Login" name="[TC-43] Invalid password shows error">
-  <failure message="Expected error message not found">
-    Step: Enter wrong password. Expected: Error banner visible. Actual: Page reloaded without error.
-  </failure>
-</testcase>
+```bash
+codex exec "Run the test plan \"Nightly regression\" against http://staging.example.com. Login: ..."
 ```
 
 ## Tips
 
-- **Keep test plans small.** 10-30 cases per plan works best. Larger plans risk context drift in the agent.
-- **Write concrete expected results.** "Page loads correctly" is ambiguous. "URL changes to /dashboard and 'Welcome' heading is visible" is testable.
-- **Provide credentials upfront.** Tell Hermes the login credentials in your prompt so it doesn't get stuck at authentication.
-- **Use staging, not production.** Agent-driven testing can modify data. Point at a staging or local environment.
+- **Keep test plans small.** 10 to 30 test cases in a plan work best. With a larger plan, the agent can lose track.
+- **Write concrete expected results.** "Page loads correctly" is not clear. "The URL changes to /dashboard and the heading 'Welcome' is visible" is testable.
+- **Give the test login in the request.** Then the agent does not stop at the login page. Use a test account, not a real one.
+- **Use a staging or local environment, not production.** A test run by an agent can change data.
 
-## Claude Code
-
-Claude Code has built-in browser automation via `playwright-cli`. Install the TestCollab QA skill into Claude Code's user-global skills directory once:
-
-```bash
-bash claude-code-skill/testcollab-qa/scripts/install.sh
-```
-
-This copies `SKILL.md` to `~/.claude/skills/testcollab-qa/`.
-
-### Run with Claude Code
-
-From your app's project directory (**not** `testcollab-cli`):
-
-```bash
-cd ~/your-app
-claude
-```
-
-Then prompt naturally:
-
-```
-Execute test plan 555 in project 16 against http://localhost:3000.
-Login: user@example.com / pass123.
-```
-
-Claude Code matches the prompt to the `testcollab-qa` skill via its description and orchestrates `tc getTestPlan`, `playwright-cli`, JUnit XML generation, and `tc report` upload.
-
-For CI: `claude -p "Execute test plan 555 in project 16 against http://staging.example.com. Login: ..."`
-
-## Codex
-
-Codex has full shell access and a skill system, so it can drive a browser the same way. Install the skill:
-
-```bash
-bash codex-skill/testcollab-qa/scripts/install.sh
-```
-
-This copies `SKILL.md` to `~/.codex/skills/testcollab-qa/`. Restart Codex to pick it up.
-
-### Run with Codex
-
-```bash
-cd ~/your-app
-codex
-```
-
-Then prompt naturally, same as the other two agents. For CI: `codex exec "Execute test plan 555 in project 16 against http://staging.example.com. ..."`
-
-**Sandbox note:** Codex's default sandbox blocks new listening sockets, which `playwright-cli` needs to launch a browser. Run with `--full-auto` (or the equivalent escalation flag for your Codex version) so the browser process can start.
+**Codex sandbox note:** the default sandbox of Codex blocks new listening sockets. If your browser tool is `playwright-cli`, it needs one to start a browser. Run Codex with `--full-auto`, or with the flag of your Codex version that lifts this limit.
 
 ## Related
 
-- [Agentic QA Guide](agentic-qa.md) — general agent-driven QA patterns
-- [tc getTestPlan reference](../README.md#tc-gettestplan)
-- [tc report reference](../README.md#tc-report)
+- [The skills repository](https://github.com/TCSoftInc/testcollab-agent-skills): the skill, the installer, and the block for a Claude Code verify skill
+- [Agentic QA Guide](agentic-qa.md): the CLI route, for a script or a pipeline that has a shell and no MCP connection
