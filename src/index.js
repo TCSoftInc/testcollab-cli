@@ -16,6 +16,7 @@ import { collectCustomField } from './lib/testPlanCustomFields.js';
 import { getTestPlan } from './commands/getTestPlan.js';
 import { gate } from './commands/gate.js';
 import { collectAttachment, reportCase } from './commands/reportCase.js';
+import { createTestDataset, linkTestDataset } from './commands/testDatasets.js';
 import { toolVersion } from './utils/executionProvenance.js';
 
 // Initialize commanderq
@@ -108,6 +109,28 @@ program
   .option('--attachment <path>', 'Attach a file to this execution; repeatable', collectAttachment, [])
   .option('--api-url <url>', 'TestCollab API base URL', 'https://api.testcollab.io')
   .action(reportCase);
+
+// TCV-7234: test data for the test cases an agent writes from a test plan.
+program
+  .command('createTestDataset')
+  .description('Create a test dataset (columns and rows) and optionally link it to a test case')
+  .option('--api-key <key>', 'TestCollab API key (or set TESTCOLLAB_TOKEN env var)')
+  .requiredOption('--project <id>', 'TestCollab project ID')
+  .requiredOption('--name <name>', 'Dataset name, unique in the project')
+  .requiredOption('--data-file <path>', 'JSON file: {"columns": [...], "rows": [[...], ...]}, one value per column in each row')
+  .option('--test-case-id <id>', 'Link the new dataset to this test case; its steps must use the columns as {{column}}')
+  .option('--api-url <url>', 'TestCollab API base URL', 'https://api.testcollab.io')
+  .action(createTestDataset);
+
+program
+  .command('linkTestDataset')
+  .description('Link an existing test dataset to a test case')
+  .option('--api-key <key>', 'TestCollab API key (or set TESTCOLLAB_TOKEN env var)')
+  .requiredOption('--project <id>', 'TestCollab project ID')
+  .requiredOption('--test-case-id <id>', 'Test case ID; its steps must use the dataset columns as {{column}}')
+  .requiredOption('--test-dataset-id <id>', 'Test dataset ID, as printed by tc createTestDataset')
+  .option('--api-url <url>', 'TestCollab API base URL', 'https://api.testcollab.io')
+  .action(linkTestDataset);
 
 // Add getTestPlan command
 program

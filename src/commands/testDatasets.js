@@ -1,0 +1,293 @@
+/**
+ * TCV-7234 — create a test dataset (its columns and rows) and link test datasets
+ * to test cases, so an agent that writes test cases from a test plan can add
+ * their test data too.
+ *
+ * Both commands call the existing POST /testdatasets and POST /testdatasets/link
+ * endpoints with the same checks as the MCP server's create_test_dataset and
+ * link_test_dataset tools. Every check runs before the first write, so a refused
+ * command changes nothing.
+ */
+
+import fs from 'fs';
+import path from 'path';
+
+import { TcApiClient } from './report.js';
+
+// tc-api shortens a longer name (api/testdataset/services/Testdataset.js), so a
+// later lookup by the name the caller gave would miss the dataset.
+const MAX_NAME_LENGTH = 250;
+// The Run screen replaces {{name}} with the value of the column of that name,
+// ignoring case (tc-ui-v2 TestPlans/Run/components/SideTestPanel/Steps.tsx).
+const PLACEHOLDER = /\{\{([^}]+)\}\}/g;
+// {{secrets.NAME}} names a project secret, not a dataset column.
+const SECRET_PREFIX = 'secrets.';
+
+const relationId = (value) =>
+  value && typeof value === 'object' ? value.id : value;
+
+const nameKey = (name) => name.trim().toLowerCase();
+
+function positiveInteger(value, name) {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`${name} must be a positive integer`);
+  }
+  return parsed;
+}
+
+function apiClient(options, projectId) {
+  const apiKey = options.apiKey || process.env.TESTCOLLAB_TOKEN;
+  if (!apiKey) {
+    throw new Error('No API key provided. Pass --api-key or set TESTCOLLAB_TOKEN.');
+  }
+  return new TcApiClient({ accessToken: apiKey, projectId, testPlanId: 0, baseApiUrl: options.apiUrl });
+}
+
+// Some endpoints answer HTTP 200 with { status: false, message } instead of an error.
+async function request(client, endpoint, options) {
+  const data = await client.request(endpoint, options);
+  if (data && typeof data === 'object' && data.status === false) {
+    throw new Error(String(data.message || `Request to ${endpoint} failed`));
+  }
+  return data;
+}
+
+// tc-api answers 404 for an ID that does not exist or that the caller cannot see.
+async function getRecord(client, endpoint, notFound) {
+  try {
+    return await request(client, endpoint);
+  } catch (error) {
+    if (error && error.status === 404) throw new Error(notFound);
+    throw error;
+  }
+}
+
+// Steps and dataset columns are stored as JSON, sometimes as JSON text.
+function jsonList(raw) {
+  let value = raw;
+  for (let i = 0; i < 2 && typeof value === 'string'; i++) {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return [];
+    }
+  }
+  return Array.isArray(value) ? value : [];
+}
+
+/**
+ * Read and check the --data-file table: { "columns": [...], "rows": [[...], ...] },
+ * one value per column in each row. Values are stored as text, as the web app
+ * stores them (null as an empty string).
+ */
+export function readDatasetFile(filePath) {
+  let table;
+  try {
+    table = JSON.parse(fs.readFileSync(path.resolve(filePath), 'utf8'));
+  } catch (error) {
+    throw new Error(`Could not read --data-file: ${error.message}`);
+  }
+  const columns = table && Array.isArray(table.columns) ? table.columns : null;
+  const rows = table && Array.isArray(table.rows) ? table.rows : null;
+  if (!columns || !columns.length || !rows || !rows.length) {
+    throw new Error('--data-file must hold a JSON object with a non-empty "columns" array and a non-empty "rows" array');
+  }
+  const names = columns.map((column) => (typeof column === 'string' ? column.trim() : ''));
+  names.forEach((name, index) => {
+    if (!name) throw new Error(`Column ${index + 1} needs a name in text`);
+    if (/[{}]/.test(name)) throw new Error(`Write column "${name}" without braces: username, not {{username}}`);
+    if (names.findIndex((other) => nameKey(other) === nameKey(name)) !== index) {
+      throw new Error(`Column "${name}" appears more than once; column names ignore case`);
+    }
+  });
+  const values = rows.map((row, index) => {
+    if (!Array.isArray(row) || row.length !== names.length) {
+      throw new Error(`Each row needs one value per column (${names.length}); row ${index + 1} has ${Array.isArray(row) ? row.length : 'none'}`);
+    }
+    return row.map((value) => {
+      if (value === null) return '';
+      if (['string', 'number', 'boolean'].includes(typeof value)) return String(value);
+      throw new Error(`Row ${index + 1} has a value that is not text, a number or true/false`);
+    });
+  });
+  return { columns: names, rows: values };
+}
+
+/**
+ * The {{parameters}} of a case's steps and expected results, once per name.
+ * steps_parsed holds the steps of its reusable steps too.
+ */
+export function stepParameters(testCase) {
+  const parsed = jsonList(testCase && testCase.steps_parsed);
+  const steps = parsed.length ? parsed : jsonList(testCase && testCase.steps);
+  const names = new Map();
+  steps.forEach((step) => {
+    [step && step.step, step && (step.expected_result ?? step.expectedResult)].forEach((text) => {
+      if (typeof text !== 'string') return;
+      for (const match of text.matchAll(PLACEHOLDER)) {
+        const name = match[1].trim();
+        if (name && !nameKey(name).startsWith(SECRET_PREFIX) && !names.has(nameKey(name))) {
+          names.set(nameKey(name), name);
+        }
+      }
+    });
+  });
+  return [...names.values()];
+}
+
+export function unmatchedWarnings(parameters, columns) {
+  const known = new Set(columns.map(nameKey));
+  return parameters
+    .filter((name) => !known.has(nameKey(name)))
+    .map((name) => `The steps use {{${name}}}, but the dataset has no column with that name. A run shows it as written.`);
+}
+
+/**
+ * The web app links a dataset only to a case whose steps use a {{parameter}},
+ * and tc-api unlinks every dataset from a case saved without one
+ * (autoUnlinkStaleDatasets). The link endpoint cannot replace a linked dataset
+ * either: it fails while deleting the old link. Returns the case's parameters.
+ */
+export async function checkTestCase(client, projectId, testCaseId, datasetId) {
+  const notFound = `Test case ${testCaseId} was not found in project ${projectId}`;
+  const testCase = await getRecord(client, `/testcases/${testCaseId}?project=${projectId}&parse_rs=1`, notFound);
+  if (Number(testCase && testCase.id) !== testCaseId || Number(relationId(testCase.project)) !== projectId) {
+    throw new Error(notFound);
+  }
+  const parameters = stepParameters(testCase);
+  if (!parameters.length) {
+    throw new Error(
+      `Test case ${testCaseId} has no {{parameter}} in its steps. Write the dataset columns into its steps ` +
+        'as placeholders, for example {{username}}, then link the dataset.'
+    );
+  }
+  const linked = await request(client, `/testdatasets/getLatest?project=${projectId}&testcase=${testCaseId}`);
+  const other = (Array.isArray(linked) ? linked : []).find((dataset) => dataset && Number(dataset.id) !== datasetId);
+  if (other) {
+    throw new Error(
+      `Test case ${testCaseId} already has test dataset "${other.name}" (ID ${other.id}). ` +
+        'A test case has one dataset; remove that one in TestCollab first.'
+    );
+  }
+  return parameters;
+}
+
+async function linkDataset(client, projectId, testCaseId, datasetId) {
+  await request(client, '/testdatasets/link', {
+    method: 'POST',
+    body: { project: projectId, testcase: testCaseId, testdataset: [datasetId] }
+  });
+}
+
+/**
+ * Throwing implementation of tc createTestDataset, used by tests.
+ */
+export async function createTestDatasetFromFile(options) {
+  const projectId = positiveInteger(options.project, '--project');
+  const name = String(options.name || '').trim();
+  if (!name) throw new Error('--name is required');
+  if (name.length > MAX_NAME_LENGTH) throw new Error(`--name can have at most ${MAX_NAME_LENGTH} characters`);
+  const testCaseId = options.testCaseId === undefined ? null : positiveInteger(options.testCaseId, '--test-case-id');
+  const { columns, rows } = readDatasetFile(options.dataFile);
+  const client = apiClient(options, projectId);
+
+  // Check the case before the dataset exists, so a refused link leaves nothing behind.
+  const parameters = testCaseId ? await checkTestCase(client, projectId, testCaseId) : [];
+  const query = new URLSearchParams({ project: String(projectId), name, _limit: '1' });
+  const found = await request(client, `/testdatasets?${query.toString()}`);
+  const existing = Array.isArray(found) ? found[0] : null;
+  if (existing) {
+    throw new Error(
+      `Project ${projectId} already has a test dataset named "${existing.name}" (ID ${existing.id}). ` +
+        'Link it with tc linkTestDataset, or use another name.'
+    );
+  }
+
+  // The web app's format: each column has a numeric key, and a row maps the keys to text.
+  const dataset = await request(client, '/testdatasets', {
+    method: 'POST',
+    body: {
+      project: projectId,
+      name,
+      parameters: columns.map((field, index) => ({ key: index + 1, field, deleted: false })),
+      datarows: rows.map((row) => Object.fromEntries(row.map((value, index) => [index + 1, value])))
+    }
+  });
+  // tc-api answers `false` when test datasets are turned off on the server.
+  if (!Number(dataset && dataset.id)) {
+    throw new Error('TestCollab did not create the test dataset; test datasets may be turned off on this server');
+  }
+  if (testCaseId) {
+    try {
+      await linkDataset(client, projectId, testCaseId, Number(dataset.id));
+    } catch (error) {
+      throw new Error(
+        `Test dataset ${dataset.id} was created, but linking it to test case ${testCaseId} failed: ` +
+          `${error?.message || String(error)}. Retry with tc linkTestDataset.`
+      );
+    }
+  }
+  return {
+    dataset: { id: Number(dataset.id), name: dataset.name, columns, rowCount: rows.length },
+    linkedTestCaseId: testCaseId,
+    warnings: unmatchedWarnings(parameters, columns)
+  };
+}
+
+/**
+ * Throwing implementation of tc linkTestDataset, used by tests.
+ */
+export async function linkTestDatasetToCase(options) {
+  const projectId = positiveInteger(options.project, '--project');
+  const testCaseId = positiveInteger(options.testCaseId, '--test-case-id');
+  const datasetId = positiveInteger(options.testDatasetId, '--test-dataset-id');
+  const client = apiClient(options, projectId);
+
+  const notFound = `Test dataset ${datasetId} was not found in project ${projectId}`;
+  const dataset = await getRecord(client, `/testdatasets/${datasetId}?project=${projectId}`, notFound);
+  if (Number(dataset && dataset.id) !== datasetId || Number(relationId(dataset.project)) !== projectId) {
+    throw new Error(notFound);
+  }
+  const parameters = await checkTestCase(client, projectId, testCaseId, datasetId);
+  await linkDataset(client, projectId, testCaseId, datasetId);
+  const columns = jsonList(dataset.parameters).filter((column) => !column.deleted).map((column) => String(column.field));
+  return {
+    dataset: { id: datasetId, name: dataset.name, columns },
+    testCaseId,
+    warnings: unmatchedWarnings(parameters, columns)
+  };
+}
+
+function fail(error) {
+  console.error(`❌ Error: ${error?.message || String(error)}`);
+  process.exitCode = 1;
+  return null;
+}
+
+export async function createTestDataset(options) {
+  try {
+    const result = await createTestDatasetFromFile(options);
+    const { dataset } = result;
+    console.log(
+      `✅ Test dataset "${dataset.name}" (ID ${dataset.id}) created with ${dataset.rowCount} row(s) and ` +
+        `${dataset.columns.length} column(s)` +
+        (result.linkedTestCaseId ? `, linked to test case ${result.linkedTestCaseId}` : '')
+    );
+    result.warnings.forEach((warning) => console.warn(`⚠️  ${warning}`));
+    return result;
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+export async function linkTestDataset(options) {
+  try {
+    const result = await linkTestDatasetToCase(options);
+    console.log(`✅ Test dataset "${result.dataset.name}" (ID ${result.dataset.id}) linked to test case ${result.testCaseId}`);
+    result.warnings.forEach((warning) => console.warn(`⚠️  ${warning}`));
+    return result;
+  } catch (error) {
+    return fail(error);
+  }
+}

@@ -43,6 +43,8 @@ tc sync --project 123
 | [`tc createTestPlan`](#tc-createtestplan) | Create a test plan and assign tagged cases |
 | [`tc getTestPlan`](#tc-gettestplan) | Fetch a test plan as JSON for agent-driven execution |
 | [`tc reportCase`](#tc-reportcase) | Report one assigned execution immediately |
+| [`tc createTestDataset`](#tc-createtestdataset) | Create a test dataset (columns and rows) and optionally link it to a test case |
+| [`tc linkTestDataset`](#tc-linktestdataset) | Link an existing test dataset to a test case |
 | [`tc report`](#tc-report) | Upload Mochawesome or JUnit results (with `--auto-create` or to an existing plan) |
 | [`tc gate`](#tc-gate) | Fail the CI build unless a Test Plan's results meet the quality gate |
 | [`tc sync`](#tc-sync) | Sync `.feature` files from Git to TestCollab (designed for CI/CD, works locally too) |
@@ -286,6 +288,77 @@ The command verifies that the execution belongs to the requested run before it
 writes anything. With an Agent run token, the backend also enforces the run,
 plan, project, and assignee scope. A failed status, time, or attachment write
 exits non-zero.
+
+---
+
+### `tc createTestDataset`
+
+Creates a test dataset (a table of test data) and can link it to a test case. A
+test case with a dataset runs once per row, and each `{{column}}` placeholder in
+its steps and expected results shows the value of that row. Use it when an agent
+moves a written test plan and its test data into TestCollab.
+
+Write the table to a JSON file: `columns` holds the column names (without braces),
+and each row holds one value per column, in column order:
+
+```json
+{
+  "columns": ["username", "password"],
+  "rows": [["alice", "secret-1"], ["bob", "secret-2"]]
+}
+```
+
+```bash
+tc createTestDataset \
+  --project 16 \
+  --name "Sign-in users" \
+  --data-file ./sign-in-users.json \
+  --test-case-id 1724
+# ✅ Test dataset "Sign-in users" (ID 12) created with 2 row(s) and 2 column(s), linked to test case 1724
+```
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `--project <id>` | Yes | Project ID |
+| `--name <name>` | Yes | Dataset name, unique in the project (up to 250 characters) |
+| `--data-file <path>` | Yes | JSON file with `columns` and `rows` |
+| `--test-case-id <id>` | No | Link the new dataset to this test case |
+| `--api-key <key>` | No | TestCollab API key (or set `TESTCOLLAB_TOKEN`) |
+| `--api-url <url>` | No | API base URL override |
+
+Values are stored as text; `null` is stored as an empty value.
+
+### `tc linkTestDataset`
+
+Links an existing dataset to a test case, for example to give a second test case
+the same data.
+
+```bash
+tc linkTestDataset --project 16 --test-case-id 1725 --test-dataset-id 12
+```
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `--project <id>` | Yes | Project ID |
+| `--test-case-id <id>` | Yes | Test case ID |
+| `--test-dataset-id <id>` | Yes | Test dataset ID, as printed by `tc createTestDataset` |
+| `--api-key <key>` | No | TestCollab API key (or set `TESTCOLLAB_TOKEN`) |
+| `--api-url <url>` | No | API base URL override |
+
+Both commands check everything before they write, and exit non-zero when they
+refuse:
+
+- A dataset name is unique in a project. A name that exists is refused, and the
+  error gives the ID of the dataset that has it, so you can link that dataset.
+- A test case has one dataset. A case that already has another dataset is refused.
+- The steps of the test case must use at least one `{{placeholder}}`. TestCollab
+  removes the dataset from a case whose steps have no placeholder when the case is
+  saved.
+- A placeholder that matches no column prints a warning; the link is still made.
+  Column names match the placeholders without regard to case.
+
+Test datasets must be included in your TestCollab plan. The MCP server has the same
+two operations: `create_test_dataset` and `link_test_dataset`.
 
 ---
 
