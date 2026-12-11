@@ -1,6 +1,6 @@
 /**
  * TCV-7234: tc createTestDataset and tc linkTestDataset, against API shapes
- * recorded from a local tc-api.
+ * recorded from a local tc-api. TCV-7247: tc updateTestDataset.
  */
 
 import fs from 'fs';
@@ -16,7 +16,9 @@ import {
   createTestDatasetFromFile,
   linkTestDatasetToCase,
   readDatasetFile,
-  stepParameters
+  stepParameters,
+  updateTestDataset,
+  updateTestDatasetFromFile
 } from '../src/commands/testDatasets.js';
 
 const API_URL = 'http://api.test';
@@ -41,6 +43,12 @@ const plain = { id: 1726, project, steps_parsed: [{ step: 'Open the home page', 
 // TCV-7246: the steps use a placeholder, but the datasets of these tests have no column of that name.
 const contact = { id: 1729, project, steps_parsed: [{ step: 'Type {{email}}', expected_result: 'A mail goes to {{Email}}' }] };
 const cards ={ id: 4, name: 'Cards', project, parameters: [{ key: 1, field: 'card', deleted: false }, { key: 2, field: 'old', deleted: true }], datarows: [{ 1: '4111' }] };
+// TCV-7247: a dataset the web app's dataset page edited; it keeps a removed column as deleted.
+const payments = () => ({
+  id: 6, name: 'Payments', project, is_bdd_managed: false,
+  parameters: [{ key: 1, field: 'card', deleted: false }, { key: 2, field: 'expiry', deleted: false }, { key: 3, field: 'cvv', deleted: true }],
+  datarows: [{ 1: '4111', 2: '12/29', 3: '' }]
+});
 
 let tempDir;
 let calls;
@@ -81,6 +89,16 @@ function answer(method, url, body) {
     links.set(body.testcase, body.testdataset);
     return [200, { status: true, message: 'Datasets linked' }];
   }
+  // TCV-7247: tc-api's two refusals of an update (api/testdataset/services/Testdataset.js).
+  if (method === 'PUT' && url.pathname.startsWith('/testdatasets/')) {
+    const refuse = (message) => [422, { statusCode: 422, error: 'Unprocessable Entity', message }];
+    if (datasets.get(id).is_bdd_managed) return refuse('This test dataset comes from a feature file in Git. Only tc sync can change or delete it.');
+    if ([...datasets.values()].some((row) => row.id !== id && row.name.toLowerCase() === body.name.toLowerCase())) {
+      return refuse('Dataset with same name already exists');
+    }
+    datasets.set(id, { ...datasets.get(id), ...body, project });
+    return [200, datasets.get(id)];
+  }
   return [500, { message: `Unexpected ${method} ${url.pathname}` }];
 }
 
@@ -105,7 +123,7 @@ const options = (extra) => ({ apiKey: TOKEN, apiUrl: API_URL, project: '8', ...e
 beforeEach(() => {
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tcv7234-cli-'));
   calls = [];
-  datasets = new Map([[1, { id: 1, name: 'fff', project, parameters: [{ key: 1, field: 'user', deleted: false }] }], [4, cards]]);
+  datasets = new Map([[1, { id: 1, name: 'fff', project, parameters: [{ key: 1, field: 'user', deleted: false }] }], [4, cards], [6, payments()]]);
   links = new Map([[2, [1]]]);
   createReply = undefined;
   linkReply = undefined;
@@ -281,6 +299,73 @@ describe('tc linkTestDataset', () => {
   });
 });
 
+describe('tc updateTestDataset', () => {
+  test('replaces the table in the web app format: a column keeps its key, a new one takes the next key, a removed one stays deleted', async () => {
+    const file = dataFile({ columns: ['Holder', 'CARD', 'cvv'], rows: [['Ann', '4111', 123], ['Bob', '5555', null]] });
+    const result = await updateTestDatasetFromFile(options({ testDatasetId: '6', dataFile: file }));
+
+    expect(result).toEqual({
+      dataset: { id: 6, name: 'Payments', columns: ['Holder', 'CARD', 'cvv'], rowCount: 2 },
+      warnings: ['Column "expiry" was removed. Steps that still use {{expiry}} show it as written in a run.']
+    });
+    expect(calls.map((call) => `${call.method} ${call.path}?${call.url.searchParams.get('project')}`)).toEqual([
+      'GET /testdatasets/6?8', 'PUT /testdatasets/6?null'
+    ]);
+    expect(calls[1].body).toEqual({
+      project: 8,
+      name: 'Payments',
+      parameters: [
+        { key: 4, field: 'Holder', deleted: false }, { key: 1, field: 'CARD', deleted: false },
+        { key: 3, field: 'cvv', deleted: false }, { key: 2, field: 'expiry', deleted: true }
+      ],
+      datarows: [{ 4: 'Ann', 1: '4111', 3: '123' }, { 4: 'Bob', 1: '5555', 3: '' }]
+    });
+  });
+
+  test('renames a dataset and sends its stored columns and rows back unchanged', async () => {
+    const result = await updateTestDatasetFromFile(options({ testDatasetId: '6', name: ' Card payments ' }));
+    expect(result).toEqual({ dataset: { id: 6, name: 'Card payments', columns: ['card', 'expiry'], rowCount: 1 }, warnings: [] });
+    const { parameters, datarows } = payments();
+    expect(calls[1].body).toEqual({ project: 8, name: 'Card payments', parameters, datarows });
+  });
+
+  test('refuses a dataset of another project and an unknown ID before any write', async () => {
+    datasets.set(5, { id: 5, name: 'Elsewhere', project: { id: 9 }, parameters: [], datarows: [] });
+    await expect(updateTestDatasetFromFile(options({ testDatasetId: '5', name: 'Mine now' }))).rejects.toThrow('Test dataset 5 was not found in project 8');
+    await expect(updateTestDatasetFromFile(options({ testDatasetId: '404', name: 'Missing' }))).rejects.toThrow('Test dataset 404 was not found in project 8');
+    expect(writes()).toEqual([]);
+  });
+
+  test('checks the options and the data file before any request', async () => {
+    await expect(updateTestDatasetFromFile(options({ testDatasetId: '6' }))).rejects.toThrow('Give --name, --data-file or both');
+    await expect(updateTestDatasetFromFile(options({ testDatasetId: '6', name: ' ' }))).rejects.toThrow('--name cannot be empty');
+    await expect(updateTestDatasetFromFile(options({ testDatasetId: '6', name: 'n'.repeat(251) }))).rejects.toThrow('--name can have at most 250 characters');
+    await expect(updateTestDatasetFromFile(options({ testDatasetId: 'x', name: 'A' }))).rejects.toThrow('--test-dataset-id must be a positive integer');
+    await expect(updateTestDatasetFromFile(options({ testDatasetId: '6', dataFile: dataFile({ columns: ['card', 'Card'], rows: [['1', '2']] }) })))
+      .rejects.toThrow('Column "Card" appears more than once; column names ignore case');
+    expect(calls).toEqual([]);
+  });
+
+  test('passes on the refusal of a dataset synced from a feature file and of a taken name, and exits 1', async () => {
+    datasets.set(7, { ...payments(), id: 7, name: 'Checkout outline', is_bdd_managed: true });
+    await expect(updateTestDatasetFromFile(options({ testDatasetId: '7', dataFile: dataFile({ columns: ['card'], rows: [['4111']] }) })))
+      .rejects.toThrow('This test dataset comes from a feature file in Git. Only tc sync can change or delete it.');
+
+    expect(await updateTestDataset(options({ testDatasetId: '6', name: 'cards' }))).toBeNull();
+    expect(console.error).toHaveBeenCalledWith('❌ Error: Dataset with same name already exists');
+    expect(process.exitCode).toBe(1);
+    expect(datasets.get(6)).toEqual(payments());
+  });
+
+  test('prints the new size of the dataset and the removed columns', async () => {
+    const result = await updateTestDataset(options({ testDatasetId: '6', name: 'Payments 2', dataFile: dataFile({ columns: ['card'], rows: [['4111'], ['5555']] }) }));
+    expect(result.dataset).toEqual({ id: 6, name: 'Payments 2', columns: ['card'], rowCount: 2 });
+    expect(console.log).toHaveBeenCalledWith('✅ Test dataset "Payments 2" (ID 6) updated: 2 row(s) and 1 column(s)');
+    expect(console.warn).toHaveBeenCalledWith('⚠️  Column "expiry" was removed. Steps that still use {{expiry}} show it as written in a run.');
+    expect(process.exitCode).toBeUndefined();
+  });
+});
+
 test('reads step parameters once per name, ignoring case and secrets', () => {
   expect(stepParameters(checkout)).toEqual(['card', 'expiry']);
   expect(stepParameters({ steps_parsed: 'not json', steps: [{ step: '{{ a }} {{b}}', expectedResult: '{{c}}' }] })).toEqual(['a', 'b', 'c']);
@@ -288,7 +373,7 @@ test('reads step parameters once per name, ignoring case and secrets', () => {
 });
 
 // The real tc entry point, its option names and fetch, against a local fake tc-api.
-test('the tc binary creates and links datasets through the API', async () => {
+test('the tc binary creates, links and updates datasets through the API', async () => {
   delete global.fetch;
   const server = http.createServer(async (req, res) => {
     let body = '';
@@ -327,8 +412,16 @@ test('the tc binary creates and links datasets through the API', async () => {
     expect(unmatched.stderr).toContain(
       '❌ Error: Test case 1729 has no {{parameter}} that matches a dataset column. Its steps use {{email}}, and the dataset has these columns: card, expiry.'
     );
-    expect(`${created.stdout}${linked.stdout}${refused.stderr}`).not.toContain(TOKEN);
-    expect(writes()).toEqual(['POST /testdatasets', 'POST /testdatasets/link', 'POST /testdatasets/link']);
+
+    // TCV-7247
+    const table = dataFile({ columns: ['card', 'cvv'], rows: [['4111', '123']] });
+    const updated = await run(['updateTestDataset', '--project', '8', '--test-dataset-id', '12', '--name', 'Cards 7', '--data-file', table]);
+    expect(updated.code).toBe(0);
+    expect(updated.stdout).toContain('✅ Test dataset "Cards 7" (ID 12) updated: 1 row(s) and 2 column(s)');
+    expect(updated.stderr).toContain('⚠️  Column "expiry" was removed.');
+    expect(calls[calls.length - 1].body).toMatchObject({ project: 8, name: 'Cards 7', datarows: [{ 1: '4111', 3: '123' }] });
+    expect(`${created.stdout}${linked.stdout}${refused.stderr}${updated.stdout}${updated.stderr}`).not.toContain(TOKEN);
+    expect(writes()).toEqual(['POST /testdatasets', 'POST /testdatasets/link', 'POST /testdatasets/link', 'PUT /testdatasets/12']);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

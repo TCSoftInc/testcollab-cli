@@ -45,6 +45,7 @@ tc sync --project 123
 | [`tc reportCase`](#tc-reportcase) | Report one assigned execution immediately |
 | [`tc createTestDataset`](#tc-createtestdataset) | Create a test dataset (columns and rows) and optionally link it to a test case |
 | [`tc linkTestDataset`](#tc-linktestdataset) | Link an existing test dataset to a test case |
+| [`tc updateTestDataset`](#tc-updatetestdataset) | Rename a test dataset or replace its columns and rows |
 | [`tc report`](#tc-report) | Upload Mochawesome or JUnit results (with `--auto-create` or to an existing plan) |
 | [`tc gate`](#tc-gate) | Fail the CI build unless a Test Plan's results meet the quality gate |
 | [`tc sync`](#tc-sync) | Sync `.feature` files from Git to TestCollab (designed for CI/CD, works locally too) |
@@ -360,8 +361,34 @@ refuse:
 - Any other placeholder that matches no column prints a warning; the link is still
   made. Column names match the placeholders without regard to case.
 
+### `tc updateTestDataset`
+
+Renames a dataset, replaces its columns and rows, or both. The data file has the
+same shape as for `tc createTestDataset` and holds the whole new table: its rows
+replace every stored row, and a column that the file leaves out is removed. The
+linked test cases keep the dataset.
+
+```bash
+tc updateTestDataset --project 16 --test-dataset-id 12 --data-file ./sign-in-users.json
+# ✅ Test dataset "Sign-in users" (ID 12) updated: 3 row(s) and 2 column(s)
+```
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `--project <id>` | Yes | Project ID |
+| `--test-dataset-id <id>` | Yes | Test dataset ID, as printed by `tc createTestDataset` |
+| `--name <name>` | No | New dataset name, unique in the project |
+| `--data-file <path>` | No | JSON file with the whole new table (`columns` and `rows`) |
+| `--api-key <key>` | No | TestCollab API key (or set `TESTCOLLAB_TOKEN`) |
+| `--api-url <url>` | No | API base URL override |
+
+Give `--name`, `--data-file` or both. A removed column prints a warning, because
+steps that still use it show its placeholder as written. `tc sync` owns the
+datasets it makes from the Examples tables of a feature file; change those in the
+feature file.
+
 Test datasets must be included in your TestCollab plan. The MCP server has the same
-two operations: `create_test_dataset` and `link_test_dataset`.
+three operations: `create_test_dataset`, `link_test_dataset` and `update_test_dataset`.
 
 ---
 

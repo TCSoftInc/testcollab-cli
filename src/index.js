@@ -16,7 +16,7 @@ import { collectCustomField } from './lib/testPlanCustomFields.js';
 import { getTestPlan } from './commands/getTestPlan.js';
 import { gate } from './commands/gate.js';
 import { collectAttachment, reportCase } from './commands/reportCase.js';
-import { createTestDataset, linkTestDataset } from './commands/testDatasets.js';
+import { createTestDataset, linkTestDataset, updateTestDataset } from './commands/testDatasets.js';
 import { toolVersion } from './utils/executionProvenance.js';
 
 // Initialize commanderq
@@ -131,6 +131,18 @@ program
   .requiredOption('--test-dataset-id <id>', 'Test dataset ID, as printed by tc createTestDataset')
   .option('--api-url <url>', 'TestCollab API base URL', 'https://api.testcollab.io')
   .action(linkTestDataset);
+
+// TCV-7247
+program
+  .command('updateTestDataset')
+  .description('Rename a test dataset, or replace its columns and rows')
+  .option('--api-key <key>', 'TestCollab API key (or set TESTCOLLAB_TOKEN env var)')
+  .requiredOption('--project <id>', 'TestCollab project ID')
+  .requiredOption('--test-dataset-id <id>', 'Test dataset ID, as printed by tc createTestDataset')
+  .option('--name <name>', 'New dataset name, unique in the project')
+  .option('--data-file <path>', 'JSON file with the whole new table, as for createTestDataset; its rows replace every stored row')
+  .option('--api-url <url>', 'TestCollab API base URL', 'https://api.testcollab.io')
+  .action(updateTestDataset);
 
 // Add getTestPlan command
 program

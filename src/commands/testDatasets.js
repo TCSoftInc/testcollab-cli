@@ -7,6 +7,10 @@
  * endpoints with the same checks as the MCP server's create_test_dataset and
  * link_test_dataset tools. Every check runs before the first write, so a refused
  * command changes nothing.
+ *
+ * TCV-7247 — tc updateTestDataset renames a dataset or replaces its columns and
+ * rows through the existing PUT /testdatasets/:id, as the MCP server's
+ * update_test_dataset tool does.
  */
 
 import fs from 'fs';
@@ -186,6 +190,16 @@ export async function checkTestCase(client, projectId, testCaseId, columns, data
   return parameters;
 }
 
+// TCV-7247: a dataset of another project counts as missing.
+async function getDataset(client, projectId, datasetId) {
+  const notFound = `Test dataset ${datasetId} was not found in project ${projectId}`;
+  const dataset = await getRecord(client, `/testdatasets/${datasetId}?project=${projectId}`, notFound);
+  if (Number(dataset && dataset.id) !== datasetId || Number(relationId(dataset.project)) !== projectId) {
+    throw new Error(notFound);
+  }
+  return dataset;
+}
+
 async function linkDataset(client, projectId, testCaseId, datasetId) {
   await request(client, '/testdatasets/link', {
     method: 'POST',
@@ -257,11 +271,7 @@ export async function linkTestDatasetToCase(options) {
   const datasetId = positiveInteger(options.testDatasetId, '--test-dataset-id');
   const client = apiClient(options, projectId);
 
-  const notFound = `Test dataset ${datasetId} was not found in project ${projectId}`;
-  const dataset = await getRecord(client, `/testdatasets/${datasetId}?project=${projectId}`, notFound);
-  if (Number(dataset && dataset.id) !== datasetId || Number(relationId(dataset.project)) !== projectId) {
-    throw new Error(notFound);
-  }
+  const dataset = await getDataset(client, projectId, datasetId);
   const columns = jsonList(dataset.parameters).filter((column) => !column.deleted).map((column) => String(column.field));
   const parameters = await checkTestCase(client, projectId, testCaseId, columns, datasetId);
   await linkDataset(client, projectId, testCaseId, datasetId);
@@ -269,6 +279,69 @@ export async function linkTestDatasetToCase(options) {
     dataset: { id: datasetId, name: dataset.name, columns },
     testCaseId,
     warnings: unmatchedWarnings(parameters, columns)
+  };
+}
+
+/**
+ * TCV-7247: the format of the web app's dataset page (tc-ui-v2 TestDatasets/common.js):
+ * a column keeps its key, a new column takes the next free key, and a removed column
+ * stays with deleted: true. The rows replace every stored row.
+ */
+function replaceTable(stored, columns, rows) {
+  let lastKey = Math.max(0, ...stored.map((column) => Number(column.key) || 0));
+  const kept = new Set();
+  const active = columns.map((field) => {
+    const column = stored.find((candidate) => nameKey(String(candidate.field)) === nameKey(field));
+    if (!column) {
+      lastKey += 1;
+      return { key: lastKey, field, deleted: false };
+    }
+    kept.add(column);
+    return { ...column, field, deleted: false };
+  });
+  const removed = stored.filter((column) => !kept.has(column));
+  return {
+    parameters: [...active, ...removed.map((column) => ({ ...column, deleted: true }))],
+    datarows: rows.map((row) => Object.fromEntries(row.map((value, index) => [active[index].key, value]))),
+    removed: removed.filter((column) => !column.deleted).map((column) => String(column.field))
+  };
+}
+
+/**
+ * Throwing implementation of tc updateTestDataset, used by tests.
+ */
+export async function updateTestDatasetFromFile(options) {
+  const projectId = positiveInteger(options.project, '--project');
+  const datasetId = positiveInteger(options.testDatasetId, '--test-dataset-id');
+  const newName = options.name === undefined ? null : String(options.name).trim();
+  if (newName === '') throw new Error('--name cannot be empty');
+  if (newName && newName.length > MAX_NAME_LENGTH) throw new Error(`--name can have at most ${MAX_NAME_LENGTH} characters`);
+  if (!newName && !options.dataFile) throw new Error('Give --name, --data-file or both');
+  const table = options.dataFile ? readDatasetFile(options.dataFile) : null;
+  const client = apiClient(options, projectId);
+
+  const dataset = await getDataset(client, projectId, datasetId);
+  const name = newName || String(dataset.name);
+  // tc-api needs the columns and rows in every update, so a rename sends the stored ones back.
+  const stored = jsonList(dataset.parameters);
+  const update = table
+    ? replaceTable(stored, table.columns, table.rows)
+    : { parameters: stored, datarows: jsonList(dataset.datarows), removed: [] };
+  // tc-api writes the project of the body to the dataset, so it must stay the dataset's project.
+  await request(client, `/testdatasets/${datasetId}`, {
+    method: 'PUT',
+    body: { project: projectId, name, parameters: update.parameters, datarows: update.datarows }
+  });
+  return {
+    dataset: {
+      id: datasetId,
+      name,
+      columns: update.parameters.filter((column) => !column.deleted).map((column) => String(column.field)),
+      rowCount: update.datarows.length
+    },
+    warnings: update.removed.map(
+      (field) => `Column "${field}" was removed. Steps that still use {{${field}}} show it as written in a run.`
+    )
   };
 }
 
@@ -298,6 +371,21 @@ export async function linkTestDataset(options) {
   try {
     const result = await linkTestDatasetToCase(options);
     console.log(`✅ Test dataset "${result.dataset.name}" (ID ${result.dataset.id}) linked to test case ${result.testCaseId}`);
+    result.warnings.forEach((warning) => console.warn(`⚠️  ${warning}`));
+    return result;
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+export async function updateTestDataset(options) {
+  try {
+    const result = await updateTestDatasetFromFile(options);
+    const { dataset } = result;
+    console.log(
+      `✅ Test dataset "${dataset.name}" (ID ${dataset.id}) updated: ${dataset.rowCount} row(s) and ` +
+        `${dataset.columns.length} column(s)`
+    );
     result.warnings.forEach((warning) => console.warn(`⚠️  ${warning}`));
     return result;
   } catch (error) {
