@@ -16,7 +16,7 @@ import { collectCustomField } from './lib/testPlanCustomFields.js';
 import { getTestPlan } from './commands/getTestPlan.js';
 import { gate } from './commands/gate.js';
 import { collectAttachment, reportCase } from './commands/reportCase.js';
-import { createTestDataset, getTestDataset, linkTestDataset, listTestDatasets, updateTestDataset } from './commands/testDatasets.js';
+import { createTestDataset, getTestDataset, linkTestDataset, listTestDatasets, unlinkTestDataset, updateTestDataset } from './commands/testDatasets.js';
 import { toolVersion } from './utils/executionProvenance.js';
 
 // Initialize commanderq
@@ -131,6 +131,17 @@ program
   .requiredOption('--test-dataset-id <id>', 'Test dataset ID, as printed by tc createTestDataset')
   .option('--api-url <url>', 'TestCollab API base URL', 'https://api.testcollab.io')
   .action(linkTestDataset);
+
+// TCV-7234
+program
+  .command('unlinkTestDataset')
+  .description('Unlink a test dataset from a test case; the dataset stays in the project')
+  .option('--api-key <key>', 'TestCollab API key (or set TESTCOLLAB_TOKEN env var)')
+  .requiredOption('--project <id>', 'TestCollab project ID')
+  .requiredOption('--test-case-id <id>', 'Test case ID')
+  .requiredOption('--test-dataset-id <id>', 'ID of the test dataset that is linked to the test case')
+  .option('--api-url <url>', 'TestCollab API base URL', 'https://api.testcollab.io')
+  .action(unlinkTestDataset);
 
 // TCV-7247
 program

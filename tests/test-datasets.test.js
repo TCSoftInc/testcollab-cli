@@ -1,7 +1,7 @@
 /**
  * TCV-7234: tc createTestDataset and tc linkTestDataset, against API shapes
  * recorded from a local tc-api. TCV-7247: tc updateTestDataset. TCV-7248:
- * tc getTestDataset and tc listTestDatasets.
+ * tc getTestDataset and tc listTestDatasets. TCV-7234: tc unlinkTestDataset.
  */
 
 import fs from 'fs';
@@ -22,6 +22,8 @@ import {
   loadTestDatasetList,
   readDatasetFile,
   stepParameters,
+  unlinkTestDataset,
+  unlinkTestDatasetFromCase,
   updateTestDataset,
   updateTestDatasetFromFile
 } from '../src/commands/testDatasets.js';
@@ -61,6 +63,7 @@ let datasets;
 let links;
 let createReply;
 let linkReply;
+let unlinkReply;
 
 function response(body, status = 200) {
   return { ok: status >= 200 && status < 300, status, statusText: status === 200 ? 'OK' : 'Error', text: async () => JSON.stringify(body) };
@@ -103,6 +106,13 @@ function answer(method, url, body) {
     links.set(body.testcase, body.testdataset);
     return [200, { status: true, message: 'Datasets linked' }];
   }
+  // TCV-7234: tc-api removes only the links whose dataset ID is in the list (includes(), so
+  // strict types), and answers success when it removes nothing.
+  if (method === 'POST' && url.pathname === '/testdatasets/unlink') {
+    if (unlinkReply !== undefined) return [200, unlinkReply];
+    links.set(body.testcase, (links.get(body.testcase) || []).filter((datasetId) => !body.testdataset.includes(datasetId)));
+    return [200, { status: true, message: 'Datasets unlinked' }];
+  }
   // TCV-7247: tc-api's two refusals of an update (api/testdataset/services/Testdataset.js).
   if (method === 'PUT' && url.pathname.startsWith('/testdatasets/')) {
     const refuse = (message) => [422, { statusCode: 422, error: 'Unprocessable Entity', message }];
@@ -141,6 +151,7 @@ beforeEach(() => {
   links = new Map([[2, [1]]]);
   createReply = undefined;
   linkReply = undefined;
+  unlinkReply = undefined;
   global.fetch = jest.fn(async (address, init = {}) => {
     const [status, body] = record(init.method || 'GET', address, init.body);
     return response(body, status);
@@ -201,7 +212,7 @@ describe('tc createTestDataset', () => {
     await expect(createTestDatasetFromFile(options({ name: 'A', dataFile: file, testCaseId: '1726' })))
       .rejects.toThrow('Test case 1726 has no {{parameter}} in its steps');
     await expect(createTestDatasetFromFile(options({ name: 'B', dataFile: file, testCaseId: '2' })))
-      .rejects.toThrow('Test case 2 already has test dataset "fff" (ID 1). A test case has one dataset; remove that one in TestCollab first.');
+      .rejects.toThrow('Test case 2 already has test dataset "fff" (ID 1). A test case has one dataset; unlink that one with tc unlinkTestDataset first.');
     await expect(createTestDatasetFromFile(options({ name: 'C', dataFile: file, testCaseId: '1800' })))
       .rejects.toThrow('Test case 1800 was not found in project 8');
     await expect(createTestDatasetFromFile(options({ name: 'D', dataFile: file, testCaseId: '404' })))
@@ -310,6 +321,67 @@ describe('tc linkTestDataset', () => {
   test('reports an API refusal sent as a failure envelope', async () => {
     linkReply = { status: false, message: 'Your company plan does not have this feature' };
     await expect(linkTestDatasetToCase(options({ testCaseId: '1728', testDatasetId: '4' }))).rejects.toThrow('Your company plan does not have this feature');
+  });
+});
+
+describe('tc unlinkTestDataset', () => {
+  test('unlinks the dataset of a case with numeric IDs and warns about the placeholders that remain', async () => {
+    const result = await unlinkTestDatasetFromCase(options({ testCaseId: '2', testDatasetId: '1' }));
+    expect(result).toEqual({
+      dataset: { id: 1, name: 'fff' },
+      testCaseId: 2,
+      warnings: ['The steps still use {{card}}, {{expiry}}. Without a dataset, a run shows them as written. Remove them from the steps, or link another dataset with tc linkTestDataset.']
+    });
+    expect(calls.find((call) => call.method === 'POST').body).toEqual({ project: 8, testcase: 2, testdataset: [1] });
+    expect(links.get(2)).toEqual([]);
+  });
+
+  test('keeps the other links of a case that has several datasets, and gives no warning for a case without placeholders', async () => {
+    links.set(1728, [4, 6]);
+    await unlinkTestDatasetFromCase(options({ testCaseId: '1728', testDatasetId: '6' }));
+    expect(links.get(1728)).toEqual([4]);
+    links.set(1726, [4]);
+    expect((await unlinkTestDatasetFromCase(options({ testCaseId: '1726', testDatasetId: '4' }))).warnings).toEqual([]);
+  });
+
+  test('lets a case take another dataset after the unlink', async () => {
+    await expect(linkTestDatasetToCase(options({ testCaseId: '2', testDatasetId: '4' }))).rejects.toThrow('unlink that one with tc unlinkTestDataset first');
+    await unlinkTestDatasetFromCase(options({ testCaseId: '2', testDatasetId: '1' }));
+    await linkTestDatasetToCase(options({ testCaseId: '2', testDatasetId: '4' }));
+    expect(links.get(2)).toEqual([4]);
+  });
+
+  test('refuses a dataset that is not linked, a dataset of tc sync, and a case or dataset of another project before any write', async () => {
+    await expect(unlinkTestDatasetFromCase(options({ testCaseId: '1727', testDatasetId: '4' }))).rejects.toThrow(
+      'Test dataset 4 is not linked to test case 1727. tc getTestDataset --test-case-id gives the dataset of the case.'
+    );
+    datasets.set(7, { ...payments(), id: 7, name: 'Checkout outline', is_bdd_managed: 1 });
+    links.set(1727, [7]);
+    await expect(unlinkTestDatasetFromCase(options({ testCaseId: '1727', testDatasetId: '7' }))).rejects.toThrow('comes from a feature file in Git');
+    await expect(unlinkTestDatasetFromCase(options({ testCaseId: '1800', testDatasetId: '1' }))).rejects.toThrow('Test case 1800 was not found in project 8');
+    await expect(unlinkTestDatasetFromCase(options({ testCaseId: '404', testDatasetId: '1' }))).rejects.toThrow('Test case 404 was not found in project 8');
+    datasets.set(5, { id: 5, name: 'Elsewhere', project: { id: 9 }, parameters: [] });
+    await expect(unlinkTestDatasetFromCase(options({ testCaseId: '2', testDatasetId: '5' }))).rejects.toThrow('Test dataset 5 was not found in project 8');
+    expect(writes()).toEqual([]);
+  });
+
+  test('checks the options before any request', async () => {
+    await expect(unlinkTestDatasetFromCase(options({ testDatasetId: '1' }))).rejects.toThrow('--test-case-id must be a positive integer');
+    await expect(unlinkTestDatasetFromCase(options({ testCaseId: '2', testDatasetId: 'x' }))).rejects.toThrow('--test-dataset-id must be a positive integer');
+    expect(calls).toEqual([]);
+  });
+
+  test('prints the result, and exits 1 on an API refusal', async () => {
+    await unlinkTestDataset(options({ testCaseId: '2', testDatasetId: '1' }));
+    expect(console.log).toHaveBeenCalledWith('✅ Test dataset "fff" (ID 1) unlinked from test case 2');
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('⚠️  The steps still use {{card}}, {{expiry}}.'));
+    expect(process.exitCode).toBeUndefined();
+
+    links.set(2, [1]);
+    unlinkReply = { status: false, message: 'Testcase not found' };
+    expect(await unlinkTestDataset(options({ testCaseId: '2', testDatasetId: '1' }))).toBeNull();
+    expect(console.error).toHaveBeenCalledWith('❌ Error: Testcase not found');
+    expect(process.exitCode).toBe(1);
   });
 });
 
@@ -501,7 +573,7 @@ test('reads step parameters once per name, ignoring case and secrets', () => {
 });
 
 // The real tc entry point, its option names and fetch, against a local fake tc-api.
-test('the tc binary creates, links and updates datasets through the API', async () => {
+test('the tc binary creates, links, unlinks and updates datasets through the API', async () => {
   delete global.fetch;
   const server = http.createServer(async (req, res) => {
     let body = '';
@@ -541,6 +613,13 @@ test('the tc binary creates, links and updates datasets through the API', async 
       '❌ Error: Test case 1729 has no {{parameter}} that matches a dataset column. Its steps use {{email}}, and the dataset has these columns: card, expiry.'
     );
 
+    // TCV-7234: unlink the dataset of case 2, then link the new one.
+    const unlinked = await run(['unlinkTestDataset', '--project', '8', '--test-case-id', '2', '--test-dataset-id', '1']);
+    expect(unlinked.code).toBe(0);
+    expect(unlinked.stdout).toContain('✅ Test dataset "fff" (ID 1) unlinked from test case 2');
+    expect(unlinked.stderr).toContain('⚠️  The steps still use {{card}}, {{expiry}}.');
+    expect((await run(['linkTestDataset', '--project', '8', '--test-case-id', '2', '--test-dataset-id', '12'])).code).toBe(0);
+
     // TCV-7247
     const table = dataFile({ columns: ['card', 'cvv'], rows: [['4111', '123']] });
     const updated = await run(['updateTestDataset', '--project', '8', '--test-dataset-id', '12', '--name', 'Cards 7', '--data-file', table]);
@@ -548,8 +627,11 @@ test('the tc binary creates, links and updates datasets through the API', async 
     expect(updated.stdout).toContain('✅ Test dataset "Cards 7" (ID 12) updated: 1 row(s) and 2 column(s)');
     expect(updated.stderr).toContain('⚠️  Column "expiry" was removed.');
     expect(calls[calls.length - 1].body).toMatchObject({ project: 8, name: 'Cards 7', datarows: [{ 1: '4111', 3: '123' }] });
-    expect(`${created.stdout}${linked.stdout}${refused.stderr}${updated.stdout}${updated.stderr}`).not.toContain(TOKEN);
-    expect(writes()).toEqual(['POST /testdatasets', 'POST /testdatasets/link', 'POST /testdatasets/link', 'PUT /testdatasets/12']);
+    expect(`${created.stdout}${linked.stdout}${refused.stderr}${unlinked.stdout}${unlinked.stderr}${updated.stdout}${updated.stderr}`).not.toContain(TOKEN);
+    expect(writes()).toEqual([
+      'POST /testdatasets', 'POST /testdatasets/link', 'POST /testdatasets/link',
+      'POST /testdatasets/unlink', 'POST /testdatasets/link', 'PUT /testdatasets/12'
+    ]);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

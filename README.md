@@ -45,6 +45,7 @@ tc sync --project 123
 | [`tc reportCase`](#tc-reportcase) | Report one assigned execution immediately |
 | [`tc createTestDataset`](#tc-createtestdataset) | Create a test dataset (columns and rows) and optionally link it to a test case |
 | [`tc linkTestDataset`](#tc-linktestdataset) | Link an existing test dataset to a test case |
+| [`tc unlinkTestDataset`](#tc-unlinktestdataset) | Unlink a test dataset from a test case |
 | [`tc updateTestDataset`](#tc-updatetestdataset) | Rename a test dataset or replace its columns and rows |
 | [`tc getTestDataset`](#tc-gettestdataset) | Print a test dataset's columns and rows as JSON, by ID or through its test case |
 | [`tc listTestDatasets`](#tc-listtestdatasets) | Print a project's test datasets (ID, name, columns, number of rows) as JSON |
@@ -354,6 +355,7 @@ refuse:
 - A dataset name is unique in a project. A name that exists is refused, and the
   error gives the ID of the dataset that has it, so you can link that dataset.
 - A test case has one dataset. A case that already has another dataset is refused.
+  To replace it, run `tc unlinkTestDataset` first.
 - The steps of the test case must use at least one `{{placeholder}}`. TestCollab
   removes the dataset from a case whose steps have no placeholder when the case is
   saved.
@@ -362,6 +364,29 @@ refuse:
   columns.
 - Any other placeholder that matches no column prints a warning; the link is still
   made. Column names match the placeholders without regard to case.
+
+### `tc unlinkTestDataset`
+
+Unlinks a dataset from a test case. The dataset stays in the project, and other
+test cases keep it.
+
+```bash
+tc unlinkTestDataset --project 16 --test-case-id 1725 --test-dataset-id 12
+```
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `--project <id>` | Yes | Project ID |
+| `--test-case-id <id>` | Yes | Test case ID |
+| `--test-dataset-id <id>` | Yes | ID of the test dataset that is linked to the test case |
+| `--api-key <key>` | No | TestCollab API key (or set `TESTCOLLAB_TOKEN`) |
+| `--api-url <url>` | No | API base URL override |
+
+The command refuses, and exits non-zero, for a dataset that is not linked to the
+case and for a dataset that `tc sync` made from a feature file (change the
+Examples table instead). It prints a warning that lists the `{{placeholders}}` the
+steps still use: without a dataset, a run shows them as written. A run that already
+exists keeps its rows.
 
 ### `tc updateTestDataset`
 

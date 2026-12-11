@@ -16,6 +16,10 @@
  * through the existing GET /testdatasets/:id, GET /testdatasets/getLatest and
  * GET /testdatasets, as the MCP server's get_test_dataset and
  * list_test_datasets tools do. They only read.
+ *
+ * TCV-7234 — tc unlinkTestDataset unlinks a dataset from a test case through the
+ * existing POST /testdatasets/unlink, as the MCP server's unlink_test_dataset
+ * tool does.
  */
 
 import fs from 'fs';
@@ -154,6 +158,16 @@ export function unmatchedWarnings(parameters, columns) {
     .map((name) => `The steps use {{${name}}}, but the dataset has no column with that name. A run shows it as written.`);
 }
 
+// TCV-7234: a test case of another project counts as missing.
+async function getTestCase(client, projectId, testCaseId) {
+  const notFound = `Test case ${testCaseId} was not found in project ${projectId}`;
+  const testCase = await getRecord(client, `/testcases/${testCaseId}?project=${projectId}&parse_rs=1`, notFound);
+  if (Number(testCase && testCase.id) !== testCaseId || Number(relationId(testCase.project)) !== projectId) {
+    throw new Error(notFound);
+  }
+  return testCase;
+}
+
 /**
  * The web app links a dataset only to a case whose steps use a {{parameter}},
  * and tc-api unlinks every dataset from a case saved without one
@@ -162,12 +176,7 @@ export function unmatchedWarnings(parameters, columns) {
  * match one of the dataset's columns. Returns the case's parameters.
  */
 export async function checkTestCase(client, projectId, testCaseId, columns, datasetId) {
-  const notFound = `Test case ${testCaseId} was not found in project ${projectId}`;
-  const testCase = await getRecord(client, `/testcases/${testCaseId}?project=${projectId}&parse_rs=1`, notFound);
-  if (Number(testCase && testCase.id) !== testCaseId || Number(relationId(testCase.project)) !== projectId) {
-    throw new Error(notFound);
-  }
-  const parameters = stepParameters(testCase);
+  const parameters = stepParameters(await getTestCase(client, projectId, testCaseId));
   if (!parameters.length) {
     throw new Error(
       `Test case ${testCaseId} has no {{parameter}} in its steps. Write the dataset columns into its steps ` +
@@ -179,7 +188,7 @@ export async function checkTestCase(client, projectId, testCaseId, columns, data
   if (other) {
     throw new Error(
       `Test case ${testCaseId} already has test dataset "${other.name}" (ID ${other.id}). ` +
-        'A test case has one dataset; remove that one in TestCollab first.'
+        'A test case has one dataset; unlink that one with tc unlinkTestDataset first.'
     );
   }
   // TCV-7246: the web app offers a dataset to a case only when they share a column
@@ -286,6 +295,53 @@ export async function linkTestDatasetToCase(options) {
     dataset: { id: datasetId, name: dataset.name, columns },
     testCaseId,
     warnings: unmatchedWarnings(parameters, columns)
+  };
+}
+
+/**
+ * TCV-7234: throwing implementation of tc unlinkTestDataset, used by tests.
+ * Every check runs before the write, so a refused unlink changes nothing.
+ */
+export async function unlinkTestDatasetFromCase(options) {
+  const projectId = positiveInteger(options.project, '--project');
+  const testCaseId = positiveInteger(options.testCaseId, '--test-case-id');
+  const datasetId = positiveInteger(options.testDatasetId, '--test-dataset-id');
+  const client = apiClient(options, projectId);
+
+  const dataset = await getDataset(client, projectId, datasetId);
+  // tc sync links the datasets of its Scenario Outlines again on the next sync
+  // (tc-api api/bdd/services/Bdd.js).
+  if (Number(dataset.is_bdd_managed) === 1) {
+    throw new Error(
+      `Test dataset ${datasetId} comes from a feature file in Git. Only tc sync can change its links: ` +
+        'remove the Examples table from the Scenario Outline instead.'
+    );
+  }
+  const testCase = await getTestCase(client, projectId, testCaseId);
+  // getLatest also refuses a case in the Trash, as the unlink endpoint does.
+  const linked = await request(client, `/testdatasets/getLatest?project=${projectId}&testcase=${testCaseId}`);
+  // tc-api answers success when it removes nothing, so a dataset that is not linked is refused here.
+  if (!(Array.isArray(linked) ? linked : []).some((row) => Number(row && row.id) === datasetId)) {
+    throw new Error(
+      `Test dataset ${datasetId} is not linked to test case ${testCaseId}. ` +
+        'tc getTestDataset --test-case-id gives the dataset of the case.'
+    );
+  }
+  // tc-api matches the links with includes(), so the IDs go as numbers.
+  await request(client, '/testdatasets/unlink', {
+    method: 'POST',
+    body: { project: projectId, testcase: testCaseId, testdataset: [datasetId] }
+  });
+  const parameters = stepParameters(testCase);
+  return {
+    dataset: { id: datasetId, name: dataset.name },
+    testCaseId,
+    warnings: parameters.length
+      ? [
+          `The steps still use ${parameters.map((name) => `{{${name}}}`).join(', ')}. Without a dataset, a run ` +
+            'shows them as written. Remove them from the steps, or link another dataset with tc linkTestDataset.'
+        ]
+      : []
   };
 }
 
@@ -465,6 +521,18 @@ export async function linkTestDataset(options) {
   try {
     const result = await linkTestDatasetToCase(options);
     console.log(`✅ Test dataset "${result.dataset.name}" (ID ${result.dataset.id}) linked to test case ${result.testCaseId}`);
+    result.warnings.forEach((warning) => console.warn(`⚠️  ${warning}`));
+    return result;
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+// TCV-7234
+export async function unlinkTestDataset(options) {
+  try {
+    const result = await unlinkTestDatasetFromCase(options);
+    console.log(`✅ Test dataset "${result.dataset.name}" (ID ${result.dataset.id}) unlinked from test case ${result.testCaseId}`);
     result.warnings.forEach((warning) => console.warn(`⚠️  ${warning}`));
     return result;
   } catch (error) {
