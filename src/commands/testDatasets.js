@@ -11,6 +11,11 @@
  * TCV-7247 — tc updateTestDataset renames a dataset or replaces its columns and
  * rows through the existing PUT /testdatasets/:id, as the MCP server's
  * update_test_dataset tool does.
+ *
+ * TCV-7248 — tc getTestDataset and tc listTestDatasets print datasets as JSON
+ * through the existing GET /testdatasets/:id, GET /testdatasets/getLatest and
+ * GET /testdatasets, as the MCP server's get_test_dataset and
+ * list_test_datasets tools do. They only read.
  */
 
 import fs from 'fs';
@@ -26,6 +31,8 @@ const MAX_NAME_LENGTH = 250;
 const PLACEHOLDER = /\{\{([^}]+)\}\}/g;
 // {{secrets.NAME}} names a project secret, not a dataset column.
 const SECRET_PREFIX = 'secrets.';
+// TCV-7248: tc listTestDatasets reads the project's datasets page by page.
+const PAGE_SIZE = 100;
 
 const relationId = (value) =>
   value && typeof value === 'object' ? value.id : value;
@@ -345,6 +352,93 @@ export async function updateTestDatasetFromFile(options) {
   };
 }
 
+/**
+ * TCV-7248: the columns and rows as the web app's dataset page shows them: a
+ * removed column (deleted: true) is left out, and a row gives the value of each
+ * column key as text. Other keys of a row are not columns (tc sync keeps the
+ * Examples index there). columns and rows have the shape of --data-file.
+ */
+export function describeDataset(dataset) {
+  const columns = jsonList(dataset.parameters).filter((column) => column && !column.deleted);
+  const rows = jsonList(dataset.datarows).map((row) =>
+    columns.map((column) => {
+      const value = row ? row[column.key] : undefined;
+      return value === null || value === undefined ? '' : String(value);
+    })
+  );
+  return {
+    id: Number(dataset.id),
+    name: dataset.name,
+    isBddManaged: Number(dataset.is_bdd_managed) === 1,
+    columns: columns.map((column) => String(column.field)),
+    rowCount: rows.length,
+    rows
+  };
+}
+
+// tc-api answers { status: false } for a case that is missing, in the Trash or in
+// another project, and [] when the company plan has no test datasets.
+async function getLinkedDataset(client, projectId, testCaseId) {
+  const linked = await request(client, `/testdatasets/getLatest?project=${projectId}&testcase=${testCaseId}`);
+  const datasets = (Array.isArray(linked) ? linked : []).filter(Boolean);
+  if (!datasets.length) {
+    throw new Error(
+      `Test case ${testCaseId} has no test dataset. ` +
+        'Create one with tc createTestDataset --test-case-id, or link one with tc linkTestDataset.'
+    );
+  }
+  // The link endpoint keeps one dataset per case, but older links can hold more.
+  if (datasets.length > 1) {
+    throw new Error(
+      `Test case ${testCaseId} has ${datasets.length} test datasets: ` +
+        `${datasets.map((dataset) => `"${dataset.name}" (ID ${dataset.id})`).join(', ')}. Get one with --test-dataset-id.`
+    );
+  }
+  return datasets[0];
+}
+
+/**
+ * Throwing implementation of tc getTestDataset, used by tests.
+ */
+export async function loadTestDataset(options) {
+  const projectId = positiveInteger(options.project, '--project');
+  if ((options.testDatasetId === undefined) === (options.testCaseId === undefined)) {
+    throw new Error('Give either --test-dataset-id or --test-case-id');
+  }
+  const datasetId = options.testDatasetId === undefined ? null : positiveInteger(options.testDatasetId, '--test-dataset-id');
+  const testCaseId = options.testCaseId === undefined ? null : positiveInteger(options.testCaseId, '--test-case-id');
+  const client = apiClient(options, projectId);
+
+  const dataset = datasetId
+    ? await getDataset(client, projectId, datasetId)
+    : await getLinkedDataset(client, projectId, testCaseId);
+  return describeDataset(dataset);
+}
+
+/**
+ * Throwing implementation of tc listTestDatasets, used by tests.
+ */
+export async function loadTestDatasetList(options) {
+  const projectId = positiveInteger(options.project, '--project');
+  const nameContains = options.nameContains === undefined ? null : String(options.nameContains).trim();
+  if (nameContains === '') throw new Error('--name-contains cannot be empty');
+  const client = apiClient(options, projectId);
+
+  const datasets = [];
+  for (let start = 0; ; start += PAGE_SIZE) {
+    const query = new URLSearchParams({ project: String(projectId), _limit: String(PAGE_SIZE), _start: String(start), _sort: 'id:ASC' });
+    if (nameContains) query.set('name_contains', nameContains);
+    const page = await request(client, `/testdatasets?${query.toString()}`);
+    if (!Array.isArray(page)) throw new Error('TestCollab did not return a list of test datasets');
+    datasets.push(...page);
+    if (page.length < PAGE_SIZE) break;
+  }
+  return datasets.map((dataset) => {
+    const { id, name, isBddManaged, columns, rowCount } = describeDataset(dataset);
+    return { id, name, isBddManaged, columns, rowCount };
+  });
+}
+
 function fail(error) {
   console.error(`❌ Error: ${error?.message || String(error)}`);
   process.exitCode = 1;
@@ -388,6 +482,43 @@ export async function updateTestDataset(options) {
     );
     result.warnings.forEach((warning) => console.warn(`⚠️  ${warning}`));
     return result;
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+// TCV-7248: the JSON goes to stdout or to --output, and the status line to stderr,
+// as tc getTestPlan does, so stdout holds only the JSON.
+function printJson(value, output, summary) {
+  const json = JSON.stringify(value, null, 2);
+  if (output) {
+    fs.writeFileSync(path.resolve(output), `${json}\n`);
+    console.error(`✅ ${summary}, written to ${output}`);
+  } else {
+    console.log(json);
+    console.error(`✅ ${summary}`);
+  }
+}
+
+export async function getTestDataset(options) {
+  try {
+    const dataset = await loadTestDataset(options);
+    printJson(
+      dataset,
+      options.output,
+      `Test dataset "${dataset.name}" (ID ${dataset.id}): ${dataset.rowCount} row(s) and ${dataset.columns.length} column(s)`
+    );
+    return dataset;
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+export async function listTestDatasets(options) {
+  try {
+    const datasets = await loadTestDatasetList(options);
+    printJson(datasets, options.output, `${datasets.length} test dataset(s) in project ${Number(options.project)}`);
+    return datasets;
   } catch (error) {
     return fail(error);
   }

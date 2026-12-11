@@ -16,7 +16,7 @@ import { collectCustomField } from './lib/testPlanCustomFields.js';
 import { getTestPlan } from './commands/getTestPlan.js';
 import { gate } from './commands/gate.js';
 import { collectAttachment, reportCase } from './commands/reportCase.js';
-import { createTestDataset, linkTestDataset, updateTestDataset } from './commands/testDatasets.js';
+import { createTestDataset, getTestDataset, linkTestDataset, listTestDatasets, updateTestDataset } from './commands/testDatasets.js';
 import { toolVersion } from './utils/executionProvenance.js';
 
 // Initialize commanderq
@@ -143,6 +143,28 @@ program
   .option('--data-file <path>', 'JSON file with the whole new table, as for createTestDataset; its rows replace every stored row')
   .option('--api-url <url>', 'TestCollab API base URL', 'https://api.testcollab.io')
   .action(updateTestDataset);
+
+// TCV-7248: read test datasets as JSON.
+program
+  .command('getTestDataset')
+  .description('Print a test dataset (its columns and rows) as JSON, by ID or through the test case it is linked to')
+  .option('--api-key <key>', 'TestCollab API key (or set TESTCOLLAB_TOKEN env var)')
+  .requiredOption('--project <id>', 'TestCollab project ID')
+  .option('--test-dataset-id <id>', 'Test dataset ID, as printed by tc createTestDataset or tc listTestDatasets')
+  .option('--test-case-id <id>', 'Test case ID: get the dataset linked to this test case instead')
+  .option('--output <path>', 'Write the JSON to this file instead of stdout; tc updateTestDataset reads it as --data-file')
+  .option('--api-url <url>', 'TestCollab API base URL', 'https://api.testcollab.io')
+  .action(getTestDataset);
+
+program
+  .command('listTestDatasets')
+  .description('Print the test datasets of a project (ID, name, columns, number of rows) as JSON')
+  .option('--api-key <key>', 'TestCollab API key (or set TESTCOLLAB_TOKEN env var)')
+  .requiredOption('--project <id>', 'TestCollab project ID')
+  .option('--name-contains <text>', 'Only datasets whose name contains this text; case is ignored')
+  .option('--output <path>', 'Write the JSON to this file instead of stdout')
+  .option('--api-url <url>', 'TestCollab API base URL', 'https://api.testcollab.io')
+  .action(listTestDatasets);
 
 // Add getTestPlan command
 program
