@@ -354,8 +354,11 @@ refuse:
 - The steps of the test case must use at least one `{{placeholder}}`. TestCollab
   removes the dataset from a case whose steps have no placeholder when the case is
   saved.
-- A placeholder that matches no column prints a warning; the link is still made.
-  Column names match the placeholders without regard to case.
+- At least one placeholder must match a dataset column. A case whose placeholders
+  match none of the columns is refused, and the error lists the placeholders and the
+  columns.
+- Any other placeholder that matches no column prints a warning; the link is still
+  made. Column names match the placeholders without regard to case.
 
 Test datasets must be included in your TestCollab plan. The MCP server has the same
 two operations: `create_test_dataset` and `link_test_dataset`.

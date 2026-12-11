@@ -147,9 +147,10 @@ export function unmatchedWarnings(parameters, columns) {
  * The web app links a dataset only to a case whose steps use a {{parameter}},
  * and tc-api unlinks every dataset from a case saved without one
  * (autoUnlinkStaleDatasets). The link endpoint cannot replace a linked dataset
- * either: it fails while deleting the old link. Returns the case's parameters.
+ * either: it fails while deleting the old link. At least one parameter must
+ * match one of the dataset's columns. Returns the case's parameters.
  */
-export async function checkTestCase(client, projectId, testCaseId, datasetId) {
+export async function checkTestCase(client, projectId, testCaseId, columns, datasetId) {
   const notFound = `Test case ${testCaseId} was not found in project ${projectId}`;
   const testCase = await getRecord(client, `/testcases/${testCaseId}?project=${projectId}&parse_rs=1`, notFound);
   if (Number(testCase && testCase.id) !== testCaseId || Number(relationId(testCase.project)) !== projectId) {
@@ -168,6 +169,18 @@ export async function checkTestCase(client, projectId, testCaseId, datasetId) {
     throw new Error(
       `Test case ${testCaseId} already has test dataset "${other.name}" (ID ${other.id}). ` +
         'A test case has one dataset; remove that one in TestCollab first.'
+    );
+  }
+  // TCV-7246: the web app offers a dataset to a case only when they share a column
+  // name (tc-ui-v2 TestDatasets/TestDatasetSelector.js). A run shows a placeholder
+  // with no column as written, so a dataset that matches none adds no test data.
+  const known = new Set(columns.map(nameKey));
+  if (!parameters.some((name) => known.has(nameKey(name)))) {
+    throw new Error(
+      `Test case ${testCaseId} has no {{parameter}} that matches a dataset column. ` +
+        `Its steps use ${parameters.map((name) => `{{${name}}}`).join(', ')}, ` +
+        `and the dataset has these columns: ${columns.join(', ') || 'none'}. ` +
+        'Write a dataset column into its steps as a placeholder, or use a dataset whose columns match its placeholders.'
     );
   }
   return parameters;
@@ -193,7 +206,7 @@ export async function createTestDatasetFromFile(options) {
   const client = apiClient(options, projectId);
 
   // Check the case before the dataset exists, so a refused link leaves nothing behind.
-  const parameters = testCaseId ? await checkTestCase(client, projectId, testCaseId) : [];
+  const parameters = testCaseId ? await checkTestCase(client, projectId, testCaseId, columns) : [];
   const query = new URLSearchParams({ project: String(projectId), name, _limit: '1' });
   const found = await request(client, `/testdatasets?${query.toString()}`);
   const existing = Array.isArray(found) ? found[0] : null;
@@ -249,9 +262,9 @@ export async function linkTestDatasetToCase(options) {
   if (Number(dataset && dataset.id) !== datasetId || Number(relationId(dataset.project)) !== projectId) {
     throw new Error(notFound);
   }
-  const parameters = await checkTestCase(client, projectId, testCaseId, datasetId);
-  await linkDataset(client, projectId, testCaseId, datasetId);
   const columns = jsonList(dataset.parameters).filter((column) => !column.deleted).map((column) => String(column.field));
+  const parameters = await checkTestCase(client, projectId, testCaseId, columns, datasetId);
+  await linkDataset(client, projectId, testCaseId, datasetId);
   return {
     dataset: { id: datasetId, name: dataset.name, columns },
     testCaseId,

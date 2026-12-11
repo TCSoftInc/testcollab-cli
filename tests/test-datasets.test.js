@@ -38,7 +38,9 @@ const refund = {
   steps_parsed: JSON.stringify([{ step: 'Refund {{card}}', expected_result: 'The bank asks for {{cvv}}' }])
 };
 const plain = { id: 1726, project, steps_parsed: [{ step: 'Open the home page', expected_result: 'It loads' }] };
-const cards = { id: 4, name: 'Cards', project, parameters: [{ key: 1, field: 'card', deleted: false }, { key: 2, field: 'old', deleted: true }], datarows: [{ 1: '4111' }] };
+// TCV-7246: the steps use a placeholder, but the datasets of these tests have no column of that name.
+const contact = { id: 1729, project, steps_parsed: [{ step: 'Type {{email}}', expected_result: 'A mail goes to {{Email}}' }] };
+const cards ={ id: 4, name: 'Cards', project, parameters: [{ key: 1, field: 'card', deleted: false }, { key: 2, field: 'old', deleted: true }], datarows: [{ 1: '4111' }] };
 
 let tempDir;
 let calls;
@@ -65,7 +67,7 @@ function answer(method, url, body) {
     return datasets.has(id) ? [200, datasets.get(id)] : [404, { statusCode: 404, error: 'Not Found', message: 'Resource not found' }];
   }
   if (method === 'GET' && url.pathname.startsWith('/testcases/')) {
-    const cases = { 2: { ...checkout, id: 2 }, 1726: plain, 1727: checkout, 1728: refund, 1800: { ...checkout, id: 1800, project: { id: 9 } } };
+    const cases = { 2: { ...checkout, id: 2 }, 1726: plain, 1727: checkout, 1728: refund, 1729: contact, 1800: { ...checkout, id: 1800, project: { id: 9 } } };
     return cases[id] ? [200, cases[id]] : [404, { statusCode: 404, error: 'Not Found', message: 'Resource not found' }];
   }
   if (method === 'POST' && url.pathname === '/testdatasets') {
@@ -172,6 +174,12 @@ describe('tc createTestDataset', () => {
       .rejects.toThrow('Test case 1800 was not found in project 8');
     await expect(createTestDatasetFromFile(options({ name: 'D', dataFile: file, testCaseId: '404' })))
       .rejects.toThrow('Test case 404 was not found in project 8');
+    // TCV-7246
+    await expect(createTestDatasetFromFile(options({ name: 'E', dataFile: file, testCaseId: '1729' })))
+      .rejects.toThrow(
+        'Test case 1729 has no {{parameter}} that matches a dataset column. Its steps use {{email}}, and the dataset has these columns: card. ' +
+          'Write a dataset column into its steps as a placeholder, or use a dataset whose columns match its placeholders.'
+      );
     expect(writes()).toEqual([]);
   });
 
@@ -258,6 +266,15 @@ describe('tc linkTestDataset', () => {
     expect(writes()).toEqual([]);
   });
 
+  // TCV-7246: the web app offers a dataset to a case only when they share a column name.
+  test('refuses a dataset whose columns match none of the placeholders of the case', async () => {
+    await expect(linkTestDatasetToCase(options({ testCaseId: '1729', testDatasetId: '4' }))).rejects.toThrow(
+      'Test case 1729 has no {{parameter}} that matches a dataset column. Its steps use {{email}}, and the dataset has these columns: card. ' +
+        'Write a dataset column into its steps as a placeholder, or use a dataset whose columns match its placeholders.'
+    );
+    expect(writes()).toEqual([]);
+  });
+
   test('reports an API refusal sent as a failure envelope', async () => {
     linkReply = { status: false, message: 'Your company plan does not have this feature' };
     await expect(linkTestDatasetToCase(options({ testCaseId: '1728', testDatasetId: '4' }))).rejects.toThrow('Your company plan does not have this feature');
@@ -304,6 +321,12 @@ test('the tc binary creates and links datasets through the API', async () => {
     const refused = await run(['linkTestDataset', '--project', '8', '--test-case-id', '2', '--test-dataset-id', '12']);
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain('❌ Error: Test case 2 already has test dataset "fff" (ID 1)');
+    // TCV-7246
+    const unmatched = await run(['linkTestDataset', '--project', '8', '--test-case-id', '1729', '--test-dataset-id', '12']);
+    expect(unmatched).toMatchObject({ code: 1, stdout: '' });
+    expect(unmatched.stderr).toContain(
+      '❌ Error: Test case 1729 has no {{parameter}} that matches a dataset column. Its steps use {{email}}, and the dataset has these columns: card, expiry.'
+    );
     expect(`${created.stdout}${linked.stdout}${refused.stderr}`).not.toContain(TOKEN);
     expect(writes()).toEqual(['POST /testdatasets', 'POST /testdatasets/link', 'POST /testdatasets/link']);
   } finally {
