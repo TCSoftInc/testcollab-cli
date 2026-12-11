@@ -46,6 +46,8 @@ tc sync --project 123
 | [`tc createTestDataset`](#tc-createtestdataset) | Create a test dataset (columns and rows) and optionally link it to a test case |
 | [`tc linkTestDataset`](#tc-linktestdataset) | Link an existing test dataset to a test case |
 | [`tc updateTestDataset`](#tc-updatetestdataset) | Rename a test dataset or replace its columns and rows |
+| [`tc getTestDataset`](#tc-gettestdataset) | Print a test dataset's columns and rows as JSON, by ID or through its test case |
+| [`tc listTestDatasets`](#tc-listtestdatasets) | Print a project's test datasets (ID, name, columns, number of rows) as JSON |
 | [`tc report`](#tc-report) | Upload Mochawesome or JUnit results (with `--auto-create` or to an existing plan) |
 | [`tc gate`](#tc-gate) | Fail the CI build unless a Test Plan's results meet the quality gate |
 | [`tc sync`](#tc-sync) | Sync `.feature` files from Git to TestCollab (designed for CI/CD, works locally too) |
@@ -387,8 +389,66 @@ steps that still use it show its placeholder as written. `tc sync` owns the
 datasets it makes from the Examples tables of a feature file; change those in the
 feature file.
 
+### `tc getTestDataset`
+
+Prints a dataset as JSON: its columns and rows, by its ID or through the test case it
+is linked to. `columns` and `rows` have the shape of the `--data-file` of
+`tc createTestDataset` and `tc updateTestDataset`, so you can save a dataset with
+`--output`, edit the file and send it back:
+
+```bash
+tc getTestDataset --project 16 --test-dataset-id 12 --output ./sign-in-users.json
+# ✅ Test dataset "Sign-in users" (ID 12): 2 row(s) and 2 column(s), written to ./sign-in-users.json
+tc updateTestDataset --project 16 --test-dataset-id 12 --data-file ./sign-in-users.json
+```
+
+```json
+{
+  "id": 12,
+  "name": "Sign-in users",
+  "isBddManaged": false,
+  "columns": ["username", "password"],
+  "rowCount": 2,
+  "rows": [["alice", "secret-1"], ["bob", "secret-2"]]
+}
+```
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `--project <id>` | Yes | Project ID |
+| `--test-dataset-id <id>` | One of the two | Test dataset ID |
+| `--test-case-id <id>` | One of the two | Get the dataset linked to this test case |
+| `--output <path>` | No | Write the JSON to this file instead of stdout |
+| `--api-key <key>` | No | TestCollab API key (or set `TESTCOLLAB_TOKEN`) |
+| `--api-url <url>` | No | API base URL override |
+
+Every value is text. A removed column is not shown. `isBddManaged` is true for a
+dataset that `tc sync` made from a feature file. A test case with no dataset exits
+non-zero.
+
+### `tc listTestDatasets`
+
+Prints the datasets of a project as JSON: the ID, name, `isBddManaged`, columns and
+number of rows of each. Use `tc getTestDataset` for the rows.
+
+```bash
+tc listTestDatasets --project 16 --name-contains sign-in
+```
+
+| Option | Required | Description |
+|--------|----------|-------------|
+| `--project <id>` | Yes | Project ID |
+| `--name-contains <text>` | No | Only datasets whose name contains this text; case is ignored |
+| `--output <path>` | No | Write the JSON to this file instead of stdout |
+| `--api-key <key>` | No | TestCollab API key (or set `TESTCOLLAB_TOKEN`) |
+| `--api-url <url>` | No | API base URL override |
+
+Both commands only read. They print the status line on stderr, so stdout holds only
+the JSON. Any member of the project can run them.
+
 Test datasets must be included in your TestCollab plan. The MCP server has the same
-three operations: `create_test_dataset`, `link_test_dataset` and `update_test_dataset`.
+five operations: `create_test_dataset`, `link_test_dataset`, `update_test_dataset`,
+`get_test_dataset` and `list_test_datasets`.
 
 ---
 
